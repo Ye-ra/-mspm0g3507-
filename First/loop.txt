@@ -1,0 +1,97 @@
+//7.30日志
+
+
+1. 定时器中断 (100ms周期)
+   ↓
+2. track_control_callback()
+   ↓  
+3. track_handle()
+   ↓
+4. sensor_read() → 读取8路传感器
+   ↓
+5. detect_track_case() → 识别路况
+   ↓
+6. track_error() → 计算误差
+   ↓
+7. PID_realize() → PID计算
+   ↓
+8. 状态机处理 → 不同路况的控制策略
+   ↓
+9. Set_Speed() → 输出到电机
+
+编码器模块 (#encoder.c)：提供速度反馈，用于速度监控
+LCD显示 (#lcd_display.c)：实时显示传感器状态、PID参数、路况信息
+IMU模块 (#imu660ra.c)：预留的陀螺仪接口，可用于角度回正
+控制模块 (#control.c)：高级控制算法，包含速度PID和陀螺仪PID  //不能使用，（用了不可控，找不到问题）
+
+应用层：    循迹逻辑控制 (Sensor.c)
+控制层：    PID算法 (PID.c) + 定时器调度 (timer_set.c)  
+驱动层：    电机驱动 (bsp_tb6612.c) + 传感器读取 (GPIO)
+硬件层：    8路红外传感器 + TB6612电机驱动 + MSPM0G3507 （imu660ra暂未使用，编码器采集不到实际速度，也没使用）
+
+8路红外传感器阵列：检测黑线位置，0表示检测到黑线，1表示白色背景
+权重法误差计算：使用{-7,-5,-3,-1,1,3,5,7}权重计算线条重心偏移
+多维度路况识别：结合黑线数量、重心位置、连续性判断路况类型
+
+// 三种判断维度
+uint8_t black_count = track_black_count();           // 黑线总数
+float line_pos = get_line_position();                // 黑线重心位置  
+uint8_t left_consecutive/right_consecutive;          // 连续黑线数量
+
+typedef enum {
+    TURN_NONE,      // 无转弯
+    TURN_ENTERING,  // 进入转弯
+    TURN_TURNING,   // 转弯中
+    TURN_EXITING    // 退出转弯
+} TurnState;
+
+
+PID控制算法 (来自 #PID.c)
+位置式PID：u(k) = Kp*e(k) + Ki*∑e(k) + Kd*[e(k)-e(k-1)]
+积分分离：大误差时减小积分增益，防止积分饱和
+微分滤波：d_term = 0.8f * d_term + 0.2f * last_d_term
+当前参数：P=7.5, I=0.0, D=0.3（偏保守设置）
+
+
+误差计算策略
+float track_error(void) {
+    int weight[8] = {-7,-5,-3,-1,1,3,5,7};  // 左负右正权重
+    // 加权平均计算偏移量
+    // 误差限幅到±7.0避免极端值
+}
+
+ 定时器调度机制
+
+// 主控制定时器（循迹）
+TIMER_CarCtrl_INST → track_control_callback() → track_handle()
+
+// 速度监控定时器  
+TIMER_speed_INST → speed_monitor_callback() → encoder_update()
+
+
+电机控制策略 
+
+差速转向原理
+Duty_L = BaseSpeed + pid_out;  // 左轮速度
+Duty_R = BaseSpeed - pid_out;  // 右轮速度
+
+pid_out > 0：需要右转，左轮快右轮慢
+pid_out < 0：需要左转，右轮快左轮慢
+
+转弯加强控制
+case TRACK_LEFT_TURN:
+    Set_Speed(MOTOR_LEFT, BaseSpeed - 120);   // 左轮减速
+    Set_Speed(MOTOR_RIGHT, BaseSpeed + 120);  // 右轮加速
+
+系统优化特性
+防误判机制
+转弯需要连续5次确认：if(turn_counter > 5)
+多条件路况识别，避免单一条件误判
+状态机确保转弯过程的连续性
+鲁棒性设计
+误差限幅：防止传感器异常导致的极端值
+速度限幅：XianFu_TT(&Duty_L, &Duty_R, MaxSpeed, -MaxSpeed)
+未知状态处理：减速80%继续前进
+
+
+
